@@ -1,0 +1,74 @@
+name: Build VCam dylib
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main", "master" ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build arm64 dylib
+        run: |
+          set -o pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p build
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" \
+            -miphoneos-version-min=13.0 -fobjc-arc -O2 -Wall -Wno-unguarded-availability-new \
+            -dynamiclib \
+            -install_name @executable_path/Frameworks/VCam.dylib \
+            -framework Foundation -framework UIKit -framework AVFoundation \
+            -framework CoreMedia -framework CoreVideo -framework CoreGraphics \
+            -framework ImageIO -framework Accelerate -framework QuartzCore \
+            -framework PhotosUI -framework Photos -framework MobileCoreServices \
+            -framework UniformTypeIdentifiers \
+            -o build/VCam.dylib VCamTweak/*.m 2>&1 | tee build.log
+          echo "--- file ---" | tee -a build.log
+          file build/VCam.dylib | tee -a build.log
+          echo "--- otool ---" | tee -a build.log
+          otool -L build/VCam.dylib | tee -a build.log
+
+      - name: Package
+        run: |
+          set -e
+          mkdir -p dist
+          cp build/VCam.dylib dist/VCam.dylib
+          base64 -i dist/VCam.dylib -o dist/VCam.dylib.b64
+          [ -f scripts/inject_ipa.py ] && cp scripts/inject_ipa.py dist/inject_ipa.py || true
+          [ -f README.md ] && cp README.md dist/README.md || true
+          cd dist && zip -r ../VCam-release.zip .
+
+      - name: Publish build output (always, includes log on failure)
+        if: always()
+        run: |
+          set -e
+          mkdir -p dist
+          [ -f build.log ] && cp build.log dist/build.log || true
+          [ -f build/VCam.dylib ] && cp build/VCam.dylib dist/VCam.dylib || true
+          if [ -f dist/VCam.dylib ]; then
+            base64 -i dist/VCam.dylib -o dist/VCam.dylib.b64
+          fi
+          [ -f scripts/inject_ipa.py ] && cp scripts/inject_ipa.py dist/inject_ipa.py || true
+          [ -f README.md ] && cp README.md dist/README.md || true
+          echo "status=${{ job.status }}" > dist/status.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan build-artifacts
+          git rm -rf . >/dev/null 2>&1 || true
+          git add -f dist
+          git commit -m "VCam build status=${{ job.status }}"
+          git push --force origin build-artifacts
+
+      - name: Upload artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VCam-release
+          path: VCam-release.zip
